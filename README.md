@@ -12,39 +12,46 @@ program, `main.ts`, answers all 10 cubes of a set in a single run: it reads
 - The cube model is derived geometrically: each facelet has a 3D position
   and an outward normal, and a face turn is a -90 degree rotation of one
   layer about the face normal. Cubie permutations and orientations are
-  read off that geometry, so no move table is copied from anywhere.
+  read off that geometry.
 - Two-phase (Kociemba-style) search written from scratch: phase 1 drives
   twist, flip and UD-slice coordinates into the subgroup
   G1 = <U, D, R2, L2, F2, B2>; phase 2 finishes inside G1 with
-  corner-perm, UD-edge-perm and slice-perm coordinates. All move tables
-  and pruning tables are generated at startup: BFS tables over coordinate
-  pairs (slice x twist, slice x flip, twist x flip, corner x slice,
-  edge x slice, a corner/edge subset table for phase 2), pattern
-  databases over cubie subsets (6 corners and 5 edges, with orientation),
-  and a BFS ball of radius 8 around the solved state in G1 that gives
-  exact phase-2 distances near the goal.
-- Shortening: an opening pass at the smallest phase-1 depths gives an
-  initial total, then target-bounded rounds look for strictly shorter
-  totals. Phase-1 children are ordered by their total-length lower bound
-  and leaves by their phase-2 lower bound, so promising finishes come
-  first; phase-2 finishes share a transposition table and a result cache
-  across the whole run. The search also runs on the inverse cube and on
-  the cube conjugated by rotations moving the UD axis to the RL and FB
-  axes. Work is allocated in two passes over the set: every cube is
-  solved first, then the remaining node budget goes to the cubes with
-  the longest solutions, in chunks that double while a cube fails to
-  improve. A window polish re-solves short windows of the best solution
-  (a shorter sequence with the same cubie effect replaces the window),
-  and a final pass replaces short windows by shorter sequences found by
-  a meet-in-the-middle effect lookup.
+  corner-perm, UD-edge-perm and slice-perm coordinates. Phase-1
+  solutions are enumerated depth by depth, each finished by an optimal
+  bounded phase-2 search, and the search also runs on the inverse cube
+  and on the cube conjugated by rotations moving the UD axis to the RL
+  and FB axes (six frames in all). All move tables and BFS pruning tables
+  are generated at startup.
+- Phase 2 is accelerated by a meet-in-the-middle table: every G1 state
+  within 7 moves of solved is stored in a hash table with its distance
+  and parent move, so the bounded phase-2 DFS can splice in an exact
+  finish instead of searching to the bottom.
+- Phase-1 pruning uses an exact corner pattern database: distances in
+  the corner space (corner permutation x twist, 88M states) reduced by
+  the 48 cube symmetries to 984 permutation classes, computed by BFS
+  over symmetry classes and embedded nibble-packed and deflated. At
+  startup the symmetry tables used to canonicalize a corner state are
+  rebuilt from geometry, and corner distances are served through a
+  direct-mapped cache. A transposition table over phase-1 states
+  (coordinates plus the full edge permutation) prunes repeated subtrees,
+  and children are ordered by their phase-1 bound and phase-2 corner
+  distance so improving leaves appear early.
+- A hybrid DFS over all 18 moves, pruned by max(phase-1 distance, corner
+  distance) against the incumbent, finishes exactly whenever it reaches
+  G1. Suffixes of the incumbent solution are re-solved with the
+  two-phase search, and windows of the incumbent are replaced by shorter
+  sequences with the same cubie effect.
 - Determinism: work is budgeted by search-node counts, never by the
-  clock, so two runs write identical bytes.
+  clock, so two runs write identical bytes. A quick first pass solves
+  every cube; the remaining node budget is allocated in proportion to
+  each cube's difficulty (incumbent length minus its lower bound), and
+  unspent budget is redistributed to cubes still above their bound.
 
 ## Run locally
 
 ```
 mkdir -p out
-MAKEFUN_INPUT_DIR=<input-dir> MAKEFUN_OUTPUT_DIR=out node main.ts
+node main.ts <input-dir> out
 ```
 
 ---
