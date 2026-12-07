@@ -23,7 +23,7 @@ program, `main.ts`, answers all 10 cubes of a set in a single run: it reads
   and FB axes (six frames in all). All move tables and BFS pruning tables
   are generated at startup.
 - Phase 2 is accelerated by a meet-in-the-middle table: every G1 state
-  within 7 moves of solved is stored in a hash table with its distance
+  within 8 moves of solved is stored in a hash table with its distance
   and parent move, so the bounded phase-2 DFS can splice in an exact
   finish instead of searching to the bottom.
 - Phase-1 pruning uses an exact corner pattern database: distances in
@@ -31,8 +31,10 @@ program, `main.ts`, answers all 10 cubes of a set in a single run: it reads
   the 48 cube symmetries to 984 permutation classes, computed by BFS
   over symmetry classes and embedded nibble-packed and deflated. At
   startup the symmetry tables used to canonicalize a corner state are
-  rebuilt from geometry, and corner distances are served through a
-  direct-mapped cache. A transposition table over phase-1 states
+  rebuilt from geometry, and the database is expanded into a direct
+  (corner permutation x twist) lookup table so the search inner loop
+  pays one table read per child. A transposition table over phase-1
+  states
   (coordinates plus the full edge permutation) prunes repeated subtrees,
   and children are ordered by their phase-1 bound and phase-2 corner
   distance so improving leaves appear early.
@@ -43,9 +45,12 @@ program, `main.ts`, answers all 10 cubes of a set in a single run: it reads
   sequences with the same cubie effect.
 - Determinism: work is budgeted by search-node counts, never by the
   clock, so two runs write identical bytes. A quick first pass solves
-  every cube; the remaining node budget is allocated in proportion to
-  each cube's difficulty (incumbent length minus its lower bound), and
-  unspent budget is redistributed to cubes still above their bound.
+  every cube; the remaining node budget is allocated in rounds weighted
+  by each cube's difficulty (incumbent length minus its lower bound),
+  deepening phase-1 depth 12 to 14 with statistics-guided hunts, and a
+  final stage spends the leftover budget on phase-1-depth-15 hunts for
+  cubes still at 18 moves or more (depth-14 completion provably cannot
+  beat the incumbents on stuck cubes, so the next move needs depth 15).
 
 ## Run locally
 
