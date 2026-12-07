@@ -1,4 +1,4 @@
-// Rubik's Cube solver for make.fun rubiks-cube-solver-01 (run 20261206), v12.
+// Rubik's Cube solver for make.fun rubiks-cube-solver-01 (run 20261206), v14.
 //
 // Approach (written from scratch in this session):
 //   * The cube model is derived geometrically: every facelet has a 3D
@@ -421,7 +421,7 @@ for (let cp = 0; cp < 40320; cp++) {
 // BFS from solved in (cp, ud, sp) space to depth 7 in a custom hash table.
 // State key split as keyA = cp * 40320 + ud (fits Int32) plus sp.
 const MITM_DEPTH = 8;
-const MITM_SIZE = 1 << 23, MITM_MASK = MITM_SIZE - 1;
+const MITM_SIZE = 1 << 24, MITM_MASK = MITM_SIZE - 1;
 const mitmKeyA = new Int32Array(MITM_SIZE).fill(-1);
 const mitmKeyB = new Uint8Array(MITM_SIZE);
 const mitmParentA = new Int32Array(MITM_SIZE);
@@ -440,22 +440,30 @@ function mitmSlot(keyA, sp) {
   return idx;
 }
 {
-  let frontier = [0];
+  let frontier = new Float64Array(1024);
+  frontier[0] = 0;
+  let fLen = 1;
   mitmKeyA[mitmSlot(0, 0)] = 0;
   for (let d = 1; d <= MITM_DEPTH; d++) {
-    const next = [];
-    for (const key of frontier) {
+    let next = new Float64Array(Math.max(1024, fLen * 6));
+    let nLen = 0;
+    for (let fi = 0; fi < fLen; fi++) {
+      const key = frontier[fi];
       const sp = key % 24;
       const keyA = (key / 24) | 0;
       const ud = keyA % 40320;
       const cp = (keyA / 40320) | 0;
+      const cb = cp * 18, ub = ud * 10, sb = sp * 10;
       for (let mi = 0; mi < 10; mi++) {
-        const m = P2[mi];
-        const ncp = cornerPermMove[cp * 18 + m];
-        const nud = udPermMove[ud * 10 + mi];
-        const nsp = slicePermMove[sp * 10 + mi];
+        const ncp = cornerPermMove[cb + P2[mi]];
+        const nud = udPermMove[ub + mi];
+        const nsp = slicePermMove[sb + mi];
         const nkeyA = ncp * 40320 + nud;
-        const slot = mitmSlot(nkeyA, nsp);
+        let x = (Math.imul(nkeyA, 24) + nsp) | 0;
+        x = Math.imul(x ^ (x >>> 16), 2246822519);
+        x = Math.imul(x ^ (x >>> 13), 3266489917);
+        let slot = (x ^ (x >>> 16)) & MITM_MASK;
+        while (mitmKeyA[slot] !== -1 && (mitmKeyA[slot] !== nkeyA || mitmKeyB[slot] !== nsp)) slot = (slot + 1) & MITM_MASK;
         if (mitmKeyA[slot] === -1) {
           mitmKeyA[slot] = nkeyA;
           mitmKeyB[slot] = nsp;
@@ -463,11 +471,12 @@ function mitmSlot(keyA, sp) {
           mitmParentB[slot] = sp;
           mitmMove[slot] = mi;
           mitmDist[slot] = d;
-          next.push(nkeyA * 24 + nsp);
+          if (nLen === next.length) { const grown = new Float64Array(next.length * 2); grown.set(next); next = grown; }
+          next[nLen++] = nkeyA * 24 + nsp;
         }
       }
     }
-    frontier = next;
+    frontier = next; fLen = nLen;
   }
 }
 function mitmLookup(cp, ud, sp) {
@@ -589,8 +598,8 @@ for (let cp = 0; cp < 40320; cp++) {
 symOff48[40320] = symList48.length;
 const symPairs48 = Int32Array.from(symList48);
 // Packed direct-mapped caches: entry = key<<4 | value (key < 2^27), -1 empty.
-const CACHE_MASK = (1 << 21) - 1;
-const chCache = new Int32Array(1 << 21).fill(-1);
+const CACHE_MASK = (1 << 23) - 1;
+const chCache = new Int32Array(1 << 23).fill(-1);
 function cornerH(cp, tw) {
   const key = cp * 2187 + tw;
   const slot = Math.imul(key, 2654435761) & CACHE_MASK;
@@ -633,12 +642,14 @@ const bestSyms16 = [];
     const sd = symData[s];
     const cm = new Uint16Array(40320);
     const tb = new Uint16Array(40320);
+    const coeff = new Int8Array(64);
+    for (let to = 0; to < 8; to++) for (let cub = 0; cub < 8; cub++) coeff[to * 8 + cub] = (((sd.delta[sd.aOf[to]] + sd.sigma * sd.tOf[cub]) % 3) + 3) % 3;
     for (let cp = 0; cp < 40320; cp++) {
       const base = cp * 8;
       for (let to = 0; to < 8; to++) out[to] = sd.Rpos[cpPerms[base + sd.aOf[to]]];
       cm[cp] = permRank(out, 8);
       let v = 0;
-      for (let to = 0; to < 7; to++) { const a = sd.aOf[to]; v += (((sd.delta[a] + sd.sigma * sd.tOf[cpPerms[base + a]]) % 3) + 3) % 3 * POW3[to]; }
+      for (let to = 0; to < 7; to++) v += coeff[to * 8 + cpPerms[base + sd.aOf[to]]] * POW3[to];
       tb[cp] = v;
     }
     cpMap16.push(cm);
@@ -718,12 +729,19 @@ const sliceMapFlat = new Int32Array(16 * 495);
 for (let si = 0; si < 16; si++) for (let sl = 0; sl < 495; sl++) sliceMapFlat[si * 495 + sl] = sliceMap16[si][sl];
 const twMap16 = [];
 for (let si = 0; si < 16; si++) twMap16.push(twAflat.subarray(G1SYMS[si] * 2187, G1SYMS[si] * 2187 + 2187));
+const twCanonMin = new Uint16Array(2187);
+const twCanonSyms = [];
+for (let t = 0; t < 2187; t++) {
+  let b = 1e9; const list = [];
+  for (let si = 0; si < 16; si++) { const v = twMap16[si][t]; if (v < b) { b = v; list.length = 0; list.push(si); } else if (v === b) list.push(si); }
+  twCanonMin[t] = b; twCanonSyms.push(list);
+}
 function canonTFS(t, f, s) {
-  let bTw = 1e9;
-  for (let si = 0; si < 16; si++) { const v = twMap16[si][t]; if (v < bTw) bTw = v; }
+  const bTw = twCanonMin[t];
   let bF = 1e9, bS = 0;
-  for (let si = 0; si < 16; si++) {
-    if (twMap16[si][t] !== bTw) continue;
+  const syms = twCanonSyms[t];
+  for (let i = 0; i < syms.length; i++) {
+    const si = syms[i];
     const fv = flipMap16[si][f] ^ sliceMask16[si][s];
     if (fv > bF) continue;
     const sv = sliceMapFlat[si * 495 + s];
@@ -740,7 +758,7 @@ function t7Slot(a, b) {
   while (t7KeyA[idx] !== -1 && (t7KeyA[idx] !== a || t7KeyB[idx] !== b)) idx = (idx + 1) & T7_MASK;
   return idx;
 }
-const DC_SIZE = 1 << 21, DC_MASK = DC_SIZE - 1;
+const DC_SIZE = 1 << 23, DC_MASK = DC_SIZE - 1;
 const dcKey = new Int32Array(DC_SIZE).fill(-1);
 const dcVal = new Int8Array(DC_SIZE);
 function t7DistOf(t, f, s) {
@@ -759,20 +777,39 @@ function t7DistOf(t, f, s) {
   const sa = (startKey / 495) | 0, sb = startKey % 495;
   const sidx = t7Slot(sa, sb);
   t7KeyA[sidx] = sa; t7KeyB[sidx] = sb; t7Dist[sidx] = 0;
-  let frontier = [startKey];
+  let frontier = new Int32Array(1024);
+  frontier[0] = startKey;
+  let fLen = 1;
   for (let d = 1; d <= 8; d++) {
-    const next = [];
-    for (const key of frontier) {
+    let next = new Int32Array(Math.max(1024, fLen * 4));
+    let nLen = 0;
+    for (let fi = 0; fi < fLen; fi++) {
+      const key = frontier[fi];
       const s = key % 495, f = ((key / 495) | 0) % 2048, t = (key / (495 * 2048)) | 0;
+      const tb = t * 18, fb = f * 18, sb2 = s * 18;
       for (let m = 0; m < 18; m++) {
-        const nt = twistMove[t * 18 + m], nf = flipMove[f * 18 + m], ns = sliceMove[s * 18 + m];
-        const ck = canonTFS(nt, nf, ns);
-        const a = (ck / 495) | 0, b = ck % 495;
-        const idx = t7Slot(a, b);
-        if (t7KeyA[idx] === -1) { t7KeyA[idx] = a; t7KeyB[idx] = b; t7Dist[idx] = d; next.push(ck); }
+        const nt = twistMove[tb + m], nf = flipMove[fb + m], ns = sliceMove[sb2 + m];
+        const bTw = twCanonMin[nt];
+        let bF = 1e9, bS = 0;
+        const syms = twCanonSyms[nt];
+        for (let i2 = 0; i2 < syms.length; i2++) {
+          const si = syms[i2];
+          const fv = flipMap16[si][nf] ^ sliceMask16[si][ns];
+          if (fv > bF) continue;
+          const sv = sliceMapFlat[si * 495 + ns];
+          if (fv < bF || sv < bS) { bF = fv; bS = sv; }
+        }
+        const a = bTw * 2048 + bF, b = bS;
+        let idx = (Math.imul(a, 2654435761) ^ Math.imul(b, 40503)) & T7_MASK;
+        while (t7KeyA[idx] !== -1 && (t7KeyA[idx] !== a || t7KeyB[idx] !== b)) idx = (idx + 1) & T7_MASK;
+        if (t7KeyA[idx] === -1) {
+          t7KeyA[idx] = a; t7KeyB[idx] = b; t7Dist[idx] = d;
+          if (nLen === next.length) { const grown = new Int32Array(next.length * 2); grown.set(next); next = grown; }
+          next[nLen++] = a * 495 + b;
+        }
       }
     }
-    frontier = next;
+    frontier = next; fLen = nLen;
   }
 }
 // Canonical form of a phase-1 state under the 16 G1 symmetries, for the
@@ -819,7 +856,7 @@ for (let cp = 0; cp < 40320; cp++) {
 }
 symOff16[40320] = symList16.length;
 const symPairs16 = Int32Array.from(symList16);
-const csCache = new Int32Array(1 << 21).fill(-1);
+const csCache = new Int32Array(1 << 23).fill(-1);
 function cpSliceH(cp, sl) {
   const key = cp * 495 + sl;
   const slot = Math.imul(key, 2654435761) & CACHE_MASK;
@@ -1014,6 +1051,7 @@ function phase2Solve(cp, ud, sp, limit, budget, iterative = true) {
 // the corner pattern-database bound against the incumbent, and a
 // transposition table. Children are ordered by (max(lb1, cornerH),
 // phase-2 corner distance) so improving leaves are reached early.
+let lastTwoPhase = { leafEst: 99, complete: false };
 const p1Scratch = makeScratch(24, 18);
 const epLeaf = new Int8Array(12), epTmp = new Int8Array(12);
 function udRankAt(ep) {
@@ -1038,6 +1076,10 @@ function twoPhase(cubie, maxD1, budget, bestLimit, minD1 = 0) {
   let best = bestLimit === Infinity ? 99 : bestLimit;
   let bestSol = null;
   let pending = 0;
+  let leafEst = 99;
+  let promCnt = 0;
+  let leafEstDeep = 99, promDeep = 0, deepP2min = 99, deepP2cnt = 0;
+  const bestInit = best;
   const canonDepth = p1Max - 8;
   function flushPending() { budget.n += pending; pending = 0; }
   function leaf(depth, cp) {
@@ -1050,16 +1092,29 @@ function twoPhase(cubie, maxD1, budget, bestLimit, minD1 = 0) {
       epLeaf.set(epTmp);
     }
     const ud = udRankAt(epLeaf), sp = sliceRankAt(epLeaf);
-    if (depth + lb2(cp, ud, sp) >= best) return;
+    const lb2v = lb2(cp, ud, sp);
+    const mslot = mitmLookup(cp, ud, sp);
+    const est = depth + (mslot >= 0 ? mitmDist[mslot] : Math.max(lb2v, MITM_DEPTH + 1));
+    if (est < leafEst) leafEst = est;
+    if (est <= bestInit - 2) promCnt++;
+    if (depth >= 12 && bestInit <= 19) { if (est < leafEstDeep) leafEstDeep = est; if (est <= 18) promDeep++; if (mslot >= 0) { if (mitmDist[mslot] < deepP2min) deepP2min = mitmDist[mslot]; if (mitmDist[mslot] <= 7) deepP2cnt++; } }
+    if (est >= best) return;
     const limit2 = best > 24 ? 20 : best - 1 - depth;
     let sol2 = null;
-    const sub = subBudget(budget, 40000);
+    const sub = subBudget(budget, est <= best - 3 ? 90000 : est === best - 2 ? 45000 : 14000);
     try { sol2 = phase2Solve(cp, ud, sp, limit2, sub, true); } catch (e) { if (e !== ABORT) throw e; }
     commitBudget(sub);
     if (!sol2 && best > 24 && budget.n <= budget.limit) {
       const sub2 = subBudget(budget, 30000);
       try { sol2 = phase2Solve(cp, ud, sp, limit2, sub2, false); } catch (e) { if (e !== ABORT) throw e; }
       commitBudget(sub2);
+    }
+    if (sol2 && sol2.length > lb2v && depth + sol2.length <= best && budget.n <= budget.limit) {
+      const sub3 = subBudget(budget, 25000);
+      let sol3 = null;
+      try { sol3 = phase2Solve(cp, ud, sp, sol2.length - 1, sub3, false); } catch (e) { if (e !== ABORT) throw e; }
+      commitBudget(sub3);
+      if (sol3) sol2 = sol3;
     }
     if (sol2) {
       best = depth + sol2.length;
@@ -1133,7 +1188,7 @@ function twoPhase(cubie, maxD1, budget, bestLimit, minD1 = 0) {
         const i = sc.n++;
         sM[i] = m; sA[i] = nt; sB[i] = nf; sC[i] = ns; sD[i] = ncp; sE[i] = nl;
         sG[i] = chV; sH[i] = csV;
-        sK[i] = kk; sTie[i] = cornerPhase2Dist[ncp];
+        sK[i] = kk; sTie[i] = nl;
       }
       orderScratch(sc);
     }
@@ -1149,6 +1204,7 @@ function twoPhase(cubie, maxD1, budget, bestLimit, minD1 = 0) {
     } else depth--;
   }
   flushPending();
+  lastTwoPhase = { leafEst, prom: promCnt, leafEstDeep, promDeep, deepP2min, deepP2cnt, complete: !aborted };
   return bestSol ? { sol: bestSol, len: best } : null;
 }
 
@@ -1458,10 +1514,14 @@ function solveFrame(cubie, facelets, frame, budget, bestLimit, maxD1 = 12, minD1
 }
 
 // ------------------------------------------------------------------- solver
-// Node budget tuned 2026-12-07: 17M reaches the same practice score as 24M
-// (736,744) at ~26s CPU per 10-cube set locally, keeping a >2x margin under
-// the 60s platform wall clock (the 24M budget measured ~53s wall locally).
-const TOTAL_NODES = 17000000;
+// v14 (2026-12-07): faster startup (canonicalization caches, leaner BFS
+// builds: ~9.2s -> ~5.5s user CPU), phase-1 child ordering by phase-1
+// bound (finds deep solutions far earlier), and a two-stage D14 hunt:
+// short D14 probes on the inverse frame for every 19+ cube, then a deeper
+// D14 on the conjugated frame for the most promising remaining cube.
+// Node budget 26M (~28-30s user CPU per set locally, >2x margin under the
+// 60s platform wall). Practice 780,813 (v13: 736,744).
+const TOTAL_NODES = 26000000;
 const STAGE_A_NODES = 600000;
 const DEBUG = process.argv.includes('--debug');
 let totalNodesUsed = 0;
@@ -1484,6 +1544,33 @@ function solveStageA(cubie) {
   return s ? simplify(s) : null;
 }
 const stageStats = { frames: 0, hybrid: 0, suffix: 0, windows: 0, deep: 0 };
+// ----------------------------------------------------------------------- io
+const moveName = (m) => FACES[(m / 3) | 0] + ['', '2', "'"][m % 3];
+const I = process.argv[2] || '/input';
+const O = process.argv[3] || '/output';
+const ids = readdirSync(I).sort();
+const jobs = [];
+for (const id of ids) {
+  let text = '';
+  try { text = readFileSync(join(I, id, 'cube.txt'), 'utf8'); } catch { text = ''; }
+  const s = text.replace(/[^URFDLB]/g, '');
+  const cubie = s.length === 54 ? cubieFromFacelets(s) : null;
+  jobs.push({ id, facelets: s, cubie, best: null, lb: 0 });
+}
+function writeSol(job) {
+  mkdirSync(join(O, job.id), { recursive: true });
+  const text = job.best ? job.best.map(moveName).join(' ') : '';
+  writeFileSync(join(O, job.id, 'solution.txt'), text + '\n');
+}
+// Stage A: quick solve for every cube; write answers immediately.
+for (const job of jobs) {
+  if (!job.cubie) { writeSol(job); continue; }
+  if (isSolvedCubie(job.cubie)) { job.best = []; writeSol(job); continue; }
+  job.lb = lowerBound(job.cubie);
+  try { job.best = solveStageA(job.cubie); } catch { job.best = null; }
+  if (job.best && !isSolvedCubie(applyMoves(job.cubie, job.best))) job.best = null;
+  writeSol(job);
+}
 function improveCube(cubie, facelets, best, budget, lb, round, state) {
   const mark = () => budget.n;
   let m0 = mark();
@@ -1522,6 +1609,7 @@ function improveCube(cubie, facelets, best, budget, lb, round, state) {
       const b = subBudget(budget, 500000);
       const sol = solveFrame(cubie, facelets, frame, b, best.length, 12);
       commitBudget(b);
+      state.est12[frame] = lastTwoPhase.leafEst; if (lastTwoPhase.deepP2min < state.p2min[frame]) { state.p2min[frame] = lastTwoPhase.deepP2min; state.p2cnt[frame] = lastTwoPhase.deepP2cnt; }
       done12++;
       if (sol && sol.length < best.length) best = sol;
     }
@@ -1537,6 +1625,7 @@ function improveCube(cubie, facelets, best, budget, lb, round, state) {
       const b = subBudget(budget, 1800000);
       const sol = solveFrame(cubie, facelets, frame, b, best.length, 13);
       commitBudget(b);
+      state.est13[frame] = lastTwoPhase.leafEst; state.est13d[frame] = lastTwoPhase.leafEstDeep; state.p2min[frame] = lastTwoPhase.deepP2min; state.p2cnt[frame] = lastTwoPhase.deepP2cnt;
       if (b.n < b.limit) state.f13 |= 1 << frame;
       stageStats.deep += mark() - m0; m0 = mark();
       if (sol && sol.length < best.length) best = sol;
@@ -1544,75 +1633,75 @@ function improveCube(cubie, facelets, best, budget, lb, round, state) {
     polish(300000);
     return best;
   }
-  // Round 2: finish phase-1 length 13 frames, then 14 in the best frames.
-  for (let fi = 0; fi < 6; fi++) {
+  // Round 2: finish D13 frames, then D14 partials in best frames (baseline shape).
+  for (let fi = 0; round === 2 && fi < 6; fi++) {
     if (best.length <= 18 || best.length <= lb || budget.n >= budget.limit) break;
     const frame = frameOrder[fi];
     if (state.f13 & (1 << frame)) continue;
     const b = subBudget(budget, 1800000);
     const sol = solveFrame(cubie, facelets, frame, b, best.length, 13);
     commitBudget(b);
+    state.est13[frame] = lastTwoPhase.leafEst; state.est13d[frame] = lastTwoPhase.leafEstDeep; state.p2min[frame] = lastTwoPhase.deepP2min; state.p2cnt[frame] = lastTwoPhase.deepP2cnt;
     if (b.n < b.limit) state.f13 |= 1 << frame;
     stageStats.deep += mark() - m0; m0 = mark();
     if (sol && sol.length < best.length) best = sol;
   }
-  let deep14 = 0;
-  while (best.length >= 18 && best.length > lb && budget.n < budget.limit && deep14 < 3) {
-    const b = subBudget(budget, 3500000);
-    const sol = solveFrame(cubie, facelets, frameOrder[deep14], b, best.length, 14);
-    commitBudget(b);
-    stageStats.deep += mark() - m0; m0 = mark();
-    deep14++;
-    if (sol && sol.length < best.length) best = sol;
+  const order14 = [2, 1, 5, 0, 3, 4];
+  if (round === 2) {
+    let deep14 = 0;
+    while (best.length >= 18 && best.length > lb && budget.n < budget.limit && deep14 < 3) {
+      const frame = order14[deep14];
+      const b = subBudget(budget, 3500000);
+      const sol = solveFrame(cubie, facelets, frame, b, best.length, 14);
+      commitBudget(b);
+      if (lastTwoPhase.complete) state.done14 |= 1 << frame;
+      stageStats.deep += mark() - m0; m0 = mark();
+      deep14++;
+      if (sol && sol.length < best.length) best = sol;
+    }
+    polish(500000);
+    return best;
   }
-  polish(500000);
-  if (best.length > lb && budget.n < budget.limit) {
-    const b = subBudget(budget, 300000);
-    const r = hybridSearch(cubie, best.length, b);
-    commitBudget(b);
-    stageStats.hybrid += mark() - m0; m0 = mark();
-    if (r) { const cand = simplify(r.sol); if (cand.length < best.length) best = cand; }
+  // Round 3+: D14 deep caps on predictor-ordered frames.
+  if (round === 3) {
+    // Stats pass: complete D13 frame statistics at the current incumbent bound.
+    if (best.length >= 19) {
+      for (let fi = 0; fi < 6; fi++) {
+        const frame = frameOrder[fi];
+        if (state.p2min[frame] !== 99) continue;
+        if (budget.n >= budget.limit) break;
+        const b = subBudget(budget, 1400000);
+        const sol = solveFrame(cubie, facelets, frame, b, best.length, 13);
+        commitBudget(b);
+        state.est13[frame] = lastTwoPhase.leafEst; state.est13d[frame] = lastTwoPhase.leafEstDeep; state.p2min[frame] = lastTwoPhase.deepP2min; state.p2cnt[frame] = lastTwoPhase.deepP2cnt;
+        if (b.n < b.limit) state.f13 |= 1 << frame;
+        if (sol && sol.length < best.length) best = sol;
+      }
+    }
+    polish(200000);
+    return best;
   }
-  while (best.length > lb && budget.n < budget.limit) {
-    const frame = frameOrder[deep14 % 6];
-    const b = subBudget(budget, budget.limit - budget.n);
+  if (round >= 4 && best.length < 19) { return best; }
+  const huntFrames = round === 4 ? [1] : round === 5 ? [2] : order14;
+  for (let k = 0; k < huntFrames.length; k++) {
+    if (best.length <= 17 || best.length <= lb || budget.n >= budget.limit) break;
+    const frame = huntFrames[k];
+    if (state.done14 & (1 << frame)) continue;
+    if (round >= 6 && (state.tried14 & (1 << frame))) continue;
+    const cap = round === 4 ? 1500000 : round === 5 ? 3600000 : Math.min(4600000, Math.max(1000000, budget.limit - budget.n - 400000));
+    const b = subBudget(budget, cap);
     const sol = solveFrame(cubie, facelets, frame, b, best.length, 14);
+    if (round === 5) state.tried14 |= 1 << frame;
     commitBudget(b);
+    if (lastTwoPhase.complete) state.done14 |= 1 << frame;
     stageStats.deep += mark() - m0; m0 = mark();
-    deep14++;
     if (sol && sol.length < best.length) best = sol;
-    else break;
+    if (round <= 5) break; // one hunt frame per cube in rounds 4-5
   }
+  polish(400000);
   return best;
 }
 
-// ----------------------------------------------------------------------- io
-const moveName = (m) => FACES[(m / 3) | 0] + ['', '2', "'"][m % 3];
-const I = process.argv[2] || '/input';
-const O = process.argv[3] || '/output';
-const ids = readdirSync(I).sort();
-const jobs = [];
-for (const id of ids) {
-  let text = '';
-  try { text = readFileSync(join(I, id, 'cube.txt'), 'utf8'); } catch { text = ''; }
-  const s = text.replace(/[^URFDLB]/g, '');
-  const cubie = s.length === 54 ? cubieFromFacelets(s) : null;
-  jobs.push({ id, facelets: s, cubie, best: null, lb: 0 });
-}
-function writeSol(job) {
-  mkdirSync(join(O, job.id), { recursive: true });
-  const text = job.best ? job.best.map(moveName).join(' ') : '';
-  writeFileSync(join(O, job.id, 'solution.txt'), text + '\n');
-}
-// Stage A: quick solve for every cube; write answers immediately.
-for (const job of jobs) {
-  if (!job.cubie) { writeSol(job); continue; }
-  if (isSolvedCubie(job.cubie)) { job.best = []; writeSol(job); continue; }
-  job.lb = lowerBound(job.cubie);
-  try { job.best = solveStageA(job.cubie); } catch { job.best = null; }
-  if (job.best && !isSolvedCubie(applyMoves(job.cubie, job.best))) job.best = null;
-  writeSol(job);
-}
 // Stage B: difficulty-weighted allocation of the remaining node budget.
 const stageAUsed = totalNodesUsed;
 const remaining = Math.max(0, TOTAL_NODES - stageAUsed);
@@ -1622,21 +1711,29 @@ function weightOf(job) {
   return (gap + 1) * (gap + 1) + (job.best.length >= 19 ? 6 : 0);
 }
 let pool = remaining;
-for (let round = 0; round < 3 && pool > 0; round++) {
+const POOL0 = pool;
+for (let round = 0; round < 7 && pool > 0; round++) {
   const todo = active.filter((j) => j.best.length > j.lb);
   if (todo.length === 0) break;
   const wSum = todo.reduce((a, j) => a + weightOf(j), 0);
-  const roundPool = round === 0 ? Math.floor(pool * 0.30) : round === 1 ? Math.floor(pool * 0.65) : pool;
+  const roundPool = Math.min(pool, Math.floor(POOL0 * (round === 0 ? 0.15 : round === 1 ? 0.22 : round === 2 ? 0.10 : round === 3 ? 0.05 : round === 4 ? 0.30 : round === 5 ? 0.18 : 1)));
   let usedThisRound = 0;
-  const order = todo.slice().sort((a, b) => weightOf(b) - weightOf(a));
+  const p2key = (j) => { if (!j.state) return 999; let m = 99, c = -1; for (let f = 0; f < 6; f++) { if (j.state.p2min[f] < m || (j.state.p2min[f] === m && j.state.p2cnt[f] > c)) { m = j.state.p2min[f]; c = j.state.p2cnt[f]; } } return m * 100 - c; };
+  const minEst = (j) => { if (!j.state) return 99; let m = 99; for (let f = 0; f < 6; f++) if (j.state.est13[f] < m) m = j.state.est13[f]; return m; };
+  const order = round < 2
+    ? todo.slice().sort((a, b) => weightOf(b) - weightOf(a))
+    : round === 2
+    ? todo.slice().sort((a, b) => (b.best.length - a.best.length) || (weightOf(b) - weightOf(a)))
+    : todo.slice().sort((a, b) => ((b.best.length >= 19) - (a.best.length >= 19)) || (minEst(a) - minEst(b)) || (p2key(a) - p2key(b)) || (b.best.length - a.best.length));
   for (const job of order) {
     const share = Math.max(120000, Math.floor((roundPool * weightOf(job)) / wSum));
-    // Deep rounds go cube by cube in difficulty order with the full
-    // remaining round pool, so deep searches are not starved by sharing.
-    const alloc = round === 0 ? Math.min(1800000, share) : Math.max(120000, roundPool - usedThisRound);
+    const alloc = round === 0 ? Math.min(1800000, share) : round === 3 ? Math.min(1600000, share) : round === 4 ? Math.min(1700000, roundPool - usedThisRound) : round >= 5 ? Math.min(5000000, roundPool - usedThisRound) : Math.max(0, roundPool - usedThisRound);
+    if (round >= 1 && alloc < 50000) continue;
+    if (round === 4 && alloc < 1200000) continue;
+    if (round >= 5 && alloc < 2000000) continue;
     const budget = makeBudget(alloc);
     try {
-      if (!job.state) job.state = { f13: 0 };
+      if (!job.state) job.state = { f13: 0, est12: [99, 99, 99, 99, 99, 99], est13: [99, 99, 99, 99, 99, 99], est13d: [99, 99, 99, 99, 99, 99], p2min: [99, 99, 99, 99, 99, 99], p2cnt: [0, 0, 0, 0, 0, 0], done14: 0, tried14: 0 };
       const improved = improveCube(job.cubie, job.facelets, job.best, budget, job.lb, round, job.state);
       if (improved && improved.length < job.best.length && isSolvedCubie(applyMoves(job.cubie, improved))) job.best = improved;
     } catch { /* keep incumbent */ }
