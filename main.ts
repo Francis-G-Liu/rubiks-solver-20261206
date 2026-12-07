@@ -306,6 +306,12 @@ const cornerPermMove = new Uint16Array(40320 * 18);
     }
   }
 }
+const twistMove495 = new Int32Array(2187 * 18);
+for (let i = 0; i < 2187 * 18; i++) twistMove495[i] = twistMove[i] * 495;
+const flipMove495 = new Int32Array(2048 * 18);
+for (let i = 0; i < 2048 * 18; i++) flipMove495[i] = flipMove[i] * 495;
+const cornerPermMove2187 = new Int32Array(40320 * 18);
+for (let i = 0; i < 40320 * 18; i++) cornerPermMove2187[i] = cornerPermMove[i] * 2187;
 const udPermMove = new Uint16Array(40320 * 10);
 const slicePermMove = new Uint8Array(24 * 10);
 {
@@ -346,7 +352,7 @@ const sliceTwist = (() => {
     const t = (idx / 495) | 0, s = idx - t * 495;
     const tb = t * 18, sb = s * 18;
     for (let m = 0; m < 18; m++) {
-      const nidx = twistMove[tb + m] * 495 + sliceMove[sb + m];
+      const nidx = twistMove495[tb + m] + sliceMove[sb + m];
       if (dist[nidx] === 255) { dist[nidx] = d; q[tail++] = nidx; }
     }
   }
@@ -361,7 +367,7 @@ const sliceFlip = (() => {
     const f = (idx / 495) | 0, s = idx - f * 495;
     const fb = f * 18, sb = s * 18;
     for (let m = 0; m < 18; m++) {
-      const nidx = flipMove[fb + m] * 495 + sliceMove[sb + m];
+      const nidx = flipMove495[fb + m] + sliceMove[sb + m];
       if (dist[nidx] === 255) { dist[nidx] = d; q[tail++] = nidx; }
     }
   }
@@ -455,19 +461,15 @@ function mitmSlot(keyA, sp) {
   return idx;
 }
 {
-  let frontier = new Float64Array(1024);
-  frontier[0] = 0;
+  let fCp = new Int32Array(1024), fUd = new Int32Array(1024), fSp = new Int32Array(1024);
   let fLen = 1;
   mitmKeyA[mitmSlot(0, 0)] = 0;
   for (let d = 1; d <= MITM_DEPTH; d++) {
-    let next = new Float64Array(Math.max(1024, fLen * 6));
+    let nCp = new Int32Array(Math.max(1024, fLen * 6)), nUd = new Int32Array(Math.max(1024, fLen * 6)), nSp = new Int32Array(Math.max(1024, fLen * 6));
     let nLen = 0;
     for (let fi = 0; fi < fLen; fi++) {
-      const key = frontier[fi];
-      const sp = key % 24;
-      const keyA = (key / 24) | 0;
-      const ud = keyA % 40320;
-      const cp = (keyA / 40320) | 0;
+      const cp = fCp[fi], ud = fUd[fi], sp = fSp[fi];
+      const keyA = cp * 40320 + ud;
       const cb = cp * 18, ub = ud * 10, sb = sp * 10;
       for (let mi = 0; mi < 10; mi++) {
         const ncp = cornerPermMove[cb + P2[mi]];
@@ -486,12 +488,16 @@ function mitmSlot(keyA, sp) {
           mitmParentB[slot] = sp;
           mitmMove[slot] = mi;
           mitmDist[slot] = d;
-          if (nLen === next.length) { const grown = new Float64Array(next.length * 2); grown.set(next); next = grown; }
-          next[nLen++] = nkeyA * 24 + nsp;
+          if (nLen === nCp.length) {
+            const g1 = new Int32Array(nCp.length * 2); g1.set(nCp); nCp = g1;
+            const g2 = new Int32Array(nUd.length * 2); g2.set(nUd); nUd = g2;
+            const g3 = new Int32Array(nSp.length * 2); g3.set(nSp); nSp = g3;
+          }
+          nCp[nLen] = ncp; nUd[nLen] = nud; nSp[nLen] = nsp; nLen++;
         }
       }
     }
-    frontier = next; fLen = nLen;
+    fCp = nCp; fUd = nUd; fSp = nSp; fLen = nLen;
   }
 }
 function mitmLookup(cp, ud, sp) {
@@ -639,35 +645,68 @@ function cornerHSlow(cp, tw) {
 // of the 48-symmetry canonicalization loop in the search inner loop.
 const chTable = new Uint8Array((40320 * 2187) >> 1);
 {
-  const rowCache = new Map();
+  // Unpacked PDB rows per class and SWAR digit-add with a packed->index
+  // table: row build pays table loads from small resident tables only.
+  const nClasses48 = cpClassBase48.reduce((a, v) => Math.max(a, v), 0) / 2187 + 1;
+  const pdbRows48 = new Uint8Array(nClasses48 * 2187);
+  for (let i = 0; i < nClasses48 * 2187; i++) {
+    const byte = cornerPDBnib[i >> 1];
+    pdbRows48[i] = (i & 1) ? (byte >> 4) : (byte & 15);
+  }
+  const unpack3 = new Uint16Array(1 << 21);
+  for (let s = 0; s < (1 << 21); s++) {
+    unpack3[s] = (s & 7) + ((s >> 3) & 7) * 3 + ((s >> 6) & 7) * 9 + ((s >> 9) & 7) * 27 + ((s >> 12) & 7) * 81 + ((s >> 15) & 7) * 243 + ((s >> 18) & 7) * 729;
+  }
+  const twPackedA = new Int32Array(48 * 2187);
+  for (let i = 0; i < 48 * 2187; i++) twPackedA[i] = twPacked[twAflat[i]];
   for (let cp = 0; cp < 40320; cp++) {
     const base = cp * 2187, cbase = cpClassBase48[cp];
     const i0 = symOff48[cp], i1 = symOff48[cp + 1];
-    let rkey = cbase + ':';
-    for (let i = i0; i < i1; i++) rkey += symPairs48[i] + ',';
-    let row = rowCache.get(rkey);
-    if (!row) {
-      row = new Uint8Array(2187);
+    const hb = base >> 1;
+    if (i1 - i0 === 2) {
+      const aOff = symPairs48[i0] * 2187, bp = twPacked[symPairs48[i0 + 1]];
+      if ((base & 1) === 0) {
+        for (let tw = 0; tw < 2186; tw += 2) {
+          let s0 = twPackedA[aOff + tw] + bp;
+          let m0 = ((s0 + 0x49249) >> 2) & 0x49249; s0 -= m0 + (m0 << 1);
+          let s1 = twPackedA[aOff + tw + 1] + bp;
+          let m1 = ((s1 + 0x49249) >> 2) & 0x49249; s1 -= m1 + (m1 << 1);
+          chTable[hb + (tw >> 1)] = pdbRows48[cbase + unpack3[s0]] | (pdbRows48[cbase + unpack3[s1]] << 4);
+        }
+        let s0 = twPackedA[aOff + 2186] + bp;
+        let m0 = ((s0 + 0x49249) >> 2) & 0x49249; s0 -= m0 + (m0 << 1);
+        chTable[hb + 1093] = pdbRows48[cbase + unpack3[s0]];
+      } else {
+        let s0 = twPackedA[aOff] + bp;
+        let m0 = ((s0 + 0x49249) >> 2) & 0x49249; s0 -= m0 + (m0 << 1);
+        chTable[hb] |= pdbRows48[cbase + unpack3[s0]] << 4;
+        for (let tw = 1; tw < 2187; tw += 2) {
+          let sa = twPackedA[aOff + tw] + bp;
+          let ma = ((sa + 0x49249) >> 2) & 0x49249; sa -= ma + (ma << 1);
+          let sb2 = twPackedA[aOff + tw + 1] + bp;
+          let mb = ((sb2 + 0x49249) >> 2) & 0x49249; sb2 -= mb + (mb << 1);
+          chTable[hb + ((tw + 1) >> 1)] = pdbRows48[cbase + unpack3[sa]] | (pdbRows48[cbase + unpack3[sb2]] << 4);
+        }
+      }
+    } else {
+      const row = new Uint8Array(2187);
       for (let tw = 0; tw < 2187; tw++) {
         let bestTw = 1e9;
         for (let i = i0; i < i1; i += 2) {
-          const v = add3Table[twAflat[symPairs48[i] * 2187 + tw] * 2187 + symPairs48[i + 1]];
+          let s0 = twPackedA[symPairs48[i] * 2187 + tw] + twPacked[symPairs48[i + 1]];
+          let m0 = ((s0 + 0x49249) >> 2) & 0x49249; s0 -= m0 + (m0 << 1);
+          const v = unpack3[s0];
           if (v < bestTw) bestTw = v;
         }
-        const classId = cbase + bestTw;
-        const byte = cornerPDBnib[classId >> 1];
-        row[tw] = (classId & 1) ? (byte >> 4) : (byte & 15);
+        row[tw] = pdbRows48[cbase + bestTw];
       }
-      rowCache.set(rkey, row);
-    }
-    if ((base & 1) === 0) {
-      const hb = base >> 1;
-      for (let tw = 0; tw < 2186; tw += 2) chTable[hb + (tw >> 1)] = row[tw] | (row[tw + 1] << 4);
-      chTable[hb + 1093] = row[2186];
-    } else {
-      const hb = base >> 1;
-      chTable[hb] |= row[0] << 4;
-      for (let tw = 1; tw < 2187; tw += 2) chTable[hb + ((tw + 1) >> 1)] = row[tw] | (row[tw + 1] << 4);
+      if ((base & 1) === 0) {
+        for (let tw = 0; tw < 2186; tw += 2) chTable[hb + (tw >> 1)] = row[tw] | (row[tw + 1] << 4);
+        chTable[hb + 1093] = row[2186];
+      } else {
+        chTable[hb] |= row[0] << 4;
+        for (let tw = 1; tw < 2187; tw += 2) chTable[hb + ((tw + 1) >> 1)] = row[tw] | (row[tw + 1] << 4);
+      }
     }
   }
 }
@@ -850,6 +889,8 @@ function t7DistOfSlow(t, f, s) {
   const v = (idx & 1) ? (byte >> 4) : (byte & 15);
   return v === 15 ? -1 : v;
 }
+const canonCacheK = new Int32Array(1 << 21).fill(-1);
+const canonCacheV = new Int32Array(1 << 21);
 {
   const sidx = canonIdx(0, 0, SLICE_SOLVED);
   t7Nib[sidx >> 1] = (sidx & 1) ? (t7Nib[sidx >> 1] & 15) : (t7Nib[sidx >> 1] & 240);
@@ -865,7 +906,11 @@ function t7DistOfSlow(t, f, s) {
       const tb = t * 18, fb = f * 18, sb2 = s * 18;
       for (let m = 0; m < 18; m++) {
         const nt = twistMove[tb + m], nf = flipMove[fb + m], ns = sliceMove[sb2 + m];
-        const idx = canonIdx(nt, nf, ns);
+        const rawKey = (nt * 2048 + nf) * 512 + ns;
+        const cslot = Math.imul(rawKey, 2654435761) & ((1 << 21) - 1);
+        let idx;
+        if (canonCacheK[cslot] === rawKey) idx = canonCacheV[cslot];
+        else { idx = canonIdx(nt, nf, ns); canonCacheK[cslot] = rawKey; canonCacheV[cslot] = idx; }
         const hb = idx >> 1, byte = t7Nib[hb];
         const v = (idx & 1) ? (byte >> 4) : (byte & 15);
         if (v === 15) {
@@ -1090,7 +1135,7 @@ function phase2Solve(cp, ud, sp, limit, budget, iterative = true) {
       const exact = cs2 >= 0 ? mitmDist[cs2] : MITM_DEPTH + 1 + nl;
       if (g + 1 + exact > bound && cs2 >= 0) continue;
       const i = sc.n++;
-      sc.m[i] = m; sc.a[i] = nc; sc.b[i] = nu; sc.c[i] = ns; sc.k[i] = exact > 15 ? 15 : exact; sc.tie[i] = nl;
+      sc.m[i] = m; sc.a[i] = nc; sc.b[i] = nu; sc.c[i] = ns; sc.k[i] = exact > 15 ? 15 : exact; sc.tie[i] = (exact > 15 ? 15 : exact) * 32 + nl;
     }
     orderScratch(sc);
     for (let oi = 0; oi < sc.n; oi++) {
@@ -1227,7 +1272,7 @@ function twoPhase(cubie, maxD1, budget, bestLimit, minD1 = 0) {
       if (depth + p1b > p1Max) { depth--; continue; }
       const chN = stCh[depth], csN = stCs[depth];
       if (chN >= 0) { if (depth + chN >= best) { depth--; continue; } }
-      else if (depth + 11 >= best && depth + ((chTable[(cp * 2187 + t) >> 1] >> (((cp * 2187 + t) & 1) << 2)) & 15) >= best) { depth--; continue; }
+      else if (depth + 11 >= best) { const chIdx0 = cp * 2187 + t; if (depth + ((chTable[chIdx0 >> 1] >> ((chIdx0 & 1) << 2)) & 15) >= best) { depth--; continue; } }
       if (csN >= 0) { if (depth + csN >= best) { depth--; continue; } }
       else if (depth + 9 >= best && depth + csTable[cp * 495 + s] >= best) { depth--; continue; }
       const sc = p1Scratch[depth];
@@ -1243,8 +1288,8 @@ function twoPhase(cubie, maxD1, budget, bestLimit, minD1 = 0) {
         const nt = twistMove[tb + m];
         const nf = flipMove[fb + m];
         const ns = sliceMove[sb + m];
-        let nl = sliceTwist[nt * 495 + ns];
-        const sfv = sliceFlip[nf * 495 + ns];
+        let nl = sliceTwist[twistMove495[tb + m] + ns];
+        const sfv = sliceFlip[flipMove495[fb + m] + ns];
         if (sfv > nl) nl = sfv;
         if (nl > rem1) continue;
         const tfv = twistFlip[(nt << 11) + nf];
@@ -1253,7 +1298,7 @@ function twoPhase(cubie, maxD1, budget, bestLimit, minD1 = 0) {
         const ncp = cornerPermMove[cb + m];
         let kk = nl, chV = -1, csV = -1;
         if (needCh) {
-          const chIdx = ncp * 2187 + nt;
+          const chIdx = cornerPermMove2187[cb + m] + nt;
           const ch = (chTable[chIdx >> 1] >> ((chIdx & 1) << 2)) & 15;
           if (depth + 1 + ch >= best) continue;
           chV = ch;
@@ -1268,7 +1313,7 @@ function twoPhase(cubie, maxD1, budget, bestLimit, minD1 = 0) {
         const i = sc.n++;
         sM[i] = m; sA[i] = nt; sB[i] = nf; sC[i] = ns; sD[i] = ncp; sE[i] = nl;
         sG[i] = chV; sH[i] = csV;
-        sK[i] = kk; sTie[i] = nl;
+        sK[i] = kk; sTie[i] = kk * 32 + nl;
       }
       orderScratch(sc);
     }
@@ -1602,7 +1647,7 @@ function solveFrame(cubie, facelets, frame, budget, bestLimit, maxD1 = 12, minD1
 // D14 on the conjugated frame for the most promising remaining cube.
 // Node budget 26M (~28-30s user CPU per set locally, >2x margin under the
 // 60s platform wall). Practice 780,813 (v13: 736,744).
-const TOTAL_NODES = 47000000;
+const TOTAL_NODES = 50000000;
 const STAGE_A_NODES = 600000;
 const DEBUG = process.argv.includes('--debug');
 let totalNodesUsed = 0;
@@ -1756,7 +1801,7 @@ function improveCube(cubie, facelets, best, budget, lb, round, state) {
         const frame = frameOrder[fi];
         if (state.p2min[frame] !== 99) continue;
         if (budget.n >= budget.limit) break;
-        const b = subBudget(budget, 1400000);
+        const b = subBudget(budget, 800000);
         const sol = solveFrame(cubie, facelets, frame, b, best.length, 13);
         commitBudget(b);
         state.est13[frame] = lastTwoPhase.leafEst; state.est13d[frame] = lastTwoPhase.leafEstDeep; state.p2min[frame] = lastTwoPhase.deepP2min; state.p2cnt[frame] = lastTwoPhase.deepP2cnt;
@@ -1767,7 +1812,8 @@ function improveCube(cubie, facelets, best, budget, lb, round, state) {
     polish(200000);
     return best;
   }
-  if (round >= 4 && best.length < 19) { return best; }
+  if (round >= 4 && round < 6 && best.length < 19) { return best; }
+  if (round >= 6 && best.length < 18) { return best; }
   const huntFrames = round === 4 ? [1] : round === 5 ? [2] : order14;
   for (let k = 0; k < huntFrames.length; k++) {
     if (best.length <= 17 || best.length <= lb || budget.n >= budget.limit) break;
@@ -1818,7 +1864,8 @@ for (let round = 0; round < 7 && pool > 0; round++) {
     const alloc = round === 0 ? Math.min(1800000, share) : round === 3 ? Math.min(1600000, share) : round === 4 ? Math.min(1700000, roundPool - usedThisRound) : round >= 5 ? Math.min(5000000, roundPool - usedThisRound) : Math.max(0, roundPool - usedThisRound);
     if (round >= 1 && alloc < 50000) continue;
     if (round === 4 && alloc < 1200000) continue;
-    if (round >= 5 && alloc < 2000000) continue;
+    if (round === 5 && alloc < 2000000) continue;
+    if (round >= 6 && alloc < 1200000) continue;
     const budget = makeBudget(alloc);
     try {
       if (!job.state) job.state = { f13: 0, est12: [99, 99, 99, 99, 99, 99], est13: [99, 99, 99, 99, 99, 99], est13d: [99, 99, 99, 99, 99, 99], p2min: [99, 99, 99, 99, 99, 99], p2cnt: [0, 0, 0, 0, 0, 0], done14: 0, tried14: 0 };
@@ -1833,11 +1880,13 @@ for (let round = 0; round < 7 && pool > 0; round++) {
 }
 pool += reserveC;
 if (DEBUG) console.error('poolAtStageC', pool);
-// Stage C (v16): first complete starved D13 frames, then D15 hunts in
-// fixed inverse-first frame order round-robin across cubes, then a
-// multi-frame suffix/window deep polish. D13 frame predictors are weak
-// (the winning frame can rank last by phase-1 bound and starve in the
-// rounds), so completion coverage beats concentration.
+// Stage C (v17): D13 completions for the most-starved frames, then
+// D15 hunts on the inverse frame for 19+ cubes (the proven find
+// pattern), D14 hunts across remaining frames (D14 partials find
+// shallow-phase-1 improvements D15 caps miss), more D15 frames, then
+// D14/D15 hunts for 18-move cubes, multi-frame polish, and leftover
+// D13/D15 coverage. Order matters: cheap completions first, proven
+// D15 pattern next, D14 frame diversity after, 18s last.
 function framesByLb1C(cubie, facelets) {
   const lbs = [0, 1, 2, 3, 4, 5].map((f) => {
     const { target } = frameTarget(cubie, facelets, f);
@@ -1855,7 +1904,7 @@ function improveSuffixesMF(cubie, sol, budget) {
     const maxD1 = sufLen >= 16 ? 15 : sufLen >= 13 ? 14 : 12;
     for (const frame of framesByLb1C(state, stFace)) {
       if (budget.n >= budget.limit) break;
-      if (frame === 0) continue; // frame 0 already covered by improveSuffixes
+      if (frame === 0) continue;
       const b = subBudget(budget, sufLen >= 15 ? 700000 : 400000);
       const solF = solveFrame(state, stFace, frame, b, sufLen, maxD1);
       commitBudget(b);
@@ -1918,7 +1967,8 @@ function improveWindowsMF(cubie, sol, budget) {
       const sol = solveFrame(j.cubie, j.facelets, f, budget, j.best.length, maxD1);
       if (sol && sol.length < j.best.length && isSolvedCubie(applyMoves(j.cubie, sol))) { j.best = sol; improved = true; }
       if (maxD1 === 13 && lastTwoPhase.complete && j.state) j.state.f13 |= 1 << f;
-      if (maxD1 === 15 && lastTwoPhase.complete) done15.set(j.id, (done15.get(j.id) || 0) | (1 << f));
+      if (maxD1 === 14 && lastTwoPhase.complete && j.state) j.state.done14 |= 1 << f;
+      if (maxD1 === 15) done15.set(j.id, (done15.get(j.id) || 0) | (1 << f));
     } catch { /* keep incumbent */ }
     pool -= budget.n; totalNodesUsed += budget.n;
     writeSol(j);
@@ -1948,38 +1998,62 @@ function improveWindowsMF(cubie, sol, budget) {
   };
   const hardC = () => active.filter((j) => j.best.length > j.lb).sort((a, b) => (b.best.length - a.best.length) || (a.lb - b.lb));
   const huntFrames = [1, 0, 2, 5, 3, 4];
-  // C-A: v15-style concentrated D15 hunts first (highest lower bound
-  // first; D15 partials find the next move), keeping 10M for later phases.
-  const frameKeyC = (j, f) => (j.state ? j.state.est13d[f] * 1000 + j.state.p2min[f] * 10 : 99999);
-  while (pool > 10000000) {
-    let cand = active.filter((j) => j.best.length >= 19 && j.best.length > j.lb && (done15.get(j.id) || 0) !== 63);
-    if (cand.length === 0) break;
-    cand.sort((a, b) => (b.lb - a.lb) || (b.best.length - a.best.length) || (Math.min(...huntFrames.map((f) => frameKeyC(a, f))) - Math.min(...huntFrames.map((f) => frameKeyC(b, f)))));
-    const j = cand[0];
-    const dm = done15.get(j.id) || 0;
-    const f = huntFrames.find((x) => !(dm & (1 << x)));
-    if (f === undefined) break;
-    done15.set(j.id, dm | (1 << f));
-    if (runC(j, f, 15, f === huntFrames[0] ? 7500000 : 6000000)) polishC(j, 300000);
-  }
-  // C1: complete D13 frames the rounds starved (reverse-lb1 starved order).
-  for (const f of [5, 3, 1, 4, 2, 0]) {
+  // C1-lite: D13 completions on starved frames for 19+ cubes.
+  for (const f of [5, 3, 1]) {
     for (const j of hardC()) {
-      if (pool <= 0) break;
+      if (pool <= 19000000) break;
       if (j.best.length < 19) continue;
       if (j.state && (j.state.f13 & (1 << f))) continue;
-      if (runC(j, f, 13, 3600000)) polishC(j, 300000);
+      if (runC(j, f, 13, 2400000)) polishC(j, 300000);
     }
   }
-  // C2: D15 hunts, inverse frame first, round-robin across cubes.
-  for (let fi = 0; fi < huntFrames.length; fi++) {
+  // C-A1: D15 inverse-frame hunt for the highest-lower-bound 19+ cube
+  // (the proven concentrated pattern; other cubes' D15 hunts come
+  // after D14 coverage in C-A2).
+  {
+    const cand = active.filter((j) => j.best.length >= 19 && j.best.length > j.lb)
+      .sort((a, b) => (b.lb - a.lb) || (b.best.length - a.best.length));
+    if (cand.length && pool > 8000000) {
+      if (runC(cand[0], 1, 15, 8000000)) polishC(cand[0], 300000);
+    }
+  }
+  // C2: D14 hunts across remaining frames for 19+ cubes.
+  for (const f of [5, 0, 3, 4, 1, 2]) {
     for (const j of hardC()) {
-      if (pool <= 0) break;
+      if (pool <= 6000000) break;
       if (j.best.length < 19) continue;
-      const f = huntFrames[fi];
+      if (j.state && (j.state.done14 & (1 << f))) continue;
+      if (runC(j, f, 14, 3200000)) polishC(j, 300000);
+    }
+  }
+  // C-A2: D15 hunts on remaining frames for 19+ cubes.
+  for (const f of [1, 0, 2, 5, 3, 4]) {
+    for (const j of hardC()) {
+      if (pool <= 5000000) break;
+      if (j.best.length < 19) continue;
       if ((done15.get(j.id) || 0) & (1 << f)) continue;
-      done15.set(j.id, (done15.get(j.id) || 0) | (1 << f));
-      if (runC(j, f, 15, fi === 0 ? 8000000 : 6000000)) polishC(j, 300000);
+      if (runC(j, f, 15, 6000000)) polishC(j, 300000);
+    }
+  }
+  // C2b: D15 then D14 hunts for 18-move cubes, highest lower bound first.
+  {
+    const c18 = () => active.filter((j) => j.best.length === 18 && j.best.length > j.lb)
+      .sort((a, b) => (b.lb - a.lb) || (a.id < b.id ? -1 : 1));
+    for (const f of [3, 1, 0, 2, 5, 4]) {
+      for (const j of c18()) {
+        if (pool <= 2000000) break;
+        if (j.best.length !== 18) continue;
+        if ((done15.get(j.id) || 0) & (1 << f)) continue;
+        if (runC(j, f, 15, 4200000)) polishC(j, 300000);
+      }
+    }
+    for (const f of [5, 1, 2, 0, 3, 4]) {
+      for (const j of c18()) {
+        if (pool <= 2000000) break;
+        if (j.best.length !== 18) continue;
+        if (j.state && (j.state.done14 & (1 << f))) continue;
+        if (runC(j, f, 14, 3000000)) polishC(j, 300000);
+      }
     }
   }
   // C3: multi-frame deep polish for 18+ cubes.
@@ -1987,27 +2061,22 @@ function improveWindowsMF(cubie, sol, budget) {
     if (pool <= 0) break;
     if (j.best.length >= 18) polishMF(j, 1400000);
   }
-  // C4: D13 completion for 18-cubes, then leftover D15 + polish.
+  // C4: D13 completion for 18-cubes, then leftover D15 hunts.
   for (const f of [5, 3, 1, 4, 2, 0]) {
     for (const j of hardC()) {
-      if (pool <= 0) break;
+      if (pool <= 1500000) break;
       if (j.best.length !== 18) continue;
       if (j.state && (j.state.f13 & (1 << f))) continue;
-      if (runC(j, f, 13, 3600000)) polishC(j, 300000);
+      if (runC(j, f, 13, 2400000)) polishC(j, 300000);
     }
   }
-  while (pool > 800000) {
-    let progressed = false;
+  for (const f of huntFrames) {
     for (const j of hardC()) {
       if (pool <= 800000) break;
       if (j.best.length < 18) continue;
-      const f = huntFrames.find((x) => !((done15.get(j.id) || 0) & (1 << x)));
-      if (f === undefined) continue;
-      progressed = true;
-      done15.set(j.id, (done15.get(j.id) || 0) | (1 << f));
-      if (runC(j, f, 15, 7000000)) polishC(j, 300000);
+      if ((done15.get(j.id) || 0) & (1 << f)) continue;
+      if (runC(j, f, 15, 6000000)) polishC(j, 300000);
     }
-    if (!progressed) break;
   }
   for (const j of active) if (j.best.length > j.lb) polishC(j, 300000);
 }
